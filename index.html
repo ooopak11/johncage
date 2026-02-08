@@ -25,6 +25,10 @@
                 overflow-y:scroll;
                 font-family : "Noto Sans KR", sans-serif;
             }
+            .page-title {
+                width: 100%;
+                text-align: center;
+            }
             #tracks {
                 position: relative;
                 width: 900px;
@@ -67,15 +71,19 @@
                 text-align: center;
             }
             .script-line {
-                min-height: 30px;
-                max-height: 60px;
-                line-height: 30px;
+                height: 60px;
+                line-height: 1.35;
                 transition: transform 0.5s ease-out;
                 overflow: hidden;
-                text-overflow: ellipsis;
-                display: -webkit-box;
-                -webkit-line-clamp: 2;
-                -webkit-box-orient: vertical;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 0 6px;
+                overflow-wrap: anywhere;
+                word-break: keep-all;
+                white-space: normal;
+                font-size: 18px;
+                text-align: center;
             }
             .script-line.past, .script-line.future {
                 color: grey;
@@ -111,6 +119,10 @@
                 .script-container {
                     height: 90px;
                 }
+                .script-line {
+                    height: 90px;
+                    font-size: 16px;
+                }
                 .script-line.past, .script-line.future {
                     display: none;
                 }
@@ -118,9 +130,9 @@
         </style>
     </head>
     <body>
-        <h3 width="100%">Where Are We Going? and What Are We Doing?</h2>
-        <h4 width="100%">John Cage (from "Silence") </h3>
-        <h4 width="100%">read by <a id="profile" href="https://blog.naver.com/ooopak11" target="_blank">Seokhwa Oh</a> (<a id="profile" href="https://instagram.com/dasistnacht_" target="_blank">@dasistnacht_</a>)</h4>
+        <h3 class="page-title">Where Are We Going? and What Are We Doing?</h3>
+        <h4 class="page-title">John Cage (from "Silence")</h4>
+        <h4 class="page-title">read by <a id="profile" href="https://blog.naver.com/ooopak11" target="_blank">Seokhwa Oh</a> (<a id="profile" href="https://instagram.com/dasistnacht_" target="_blank">@dasistnacht_</a>)</h4>
         <div style="margin: 20px 0; text-align: center;">
             <div id="playTime">00:00</div>
             <button id="playAll">Play</button>
@@ -149,7 +161,7 @@
             const tracksContainer = document.getElementById('tracks');
             const audioElements = [];
             let scripts = [];
-            let currentLine = Array(5).fill(0);
+            let currentLine = Array(5).fill(-1);
             let startTime;
             let pausedTime = 0;
             let isPlaying = false;
@@ -157,6 +169,7 @@
             const playTimeElement = document.getElementById('playTime');
             const playAllButton = document.getElementById('playAll');
             const statusMessageElement = document.getElementById('statusMessage');
+            const AUDIO_CACHE_BUSTER = '20260208';
 
             async function loadScripts() {
                 try {
@@ -194,7 +207,18 @@
                 track.className = 'track';
 
                 const audio = document.createElement('audio');
-                audio.src = file;
+                const source = document.createElement('source');
+                source.src = `${file}?v=${AUDIO_CACHE_BUSTER}`;
+                source.type = 'audio/mpeg';
+                audio.appendChild(source);
+                audio.preload = 'auto';
+                audio.setAttribute('playsinline', '');
+                audio.addEventListener('error', () => {
+                    if (index === 1) {
+                        statusMessageElement.textContent = '강연자 2 오디오를 불러오지 못했습니다. 파일 인코딩(mp3/aac) 확인이 필요합니다.';
+                    }
+                });
+                audio.load();
                 audioElements.push(audio);
 
                 const trackTitle = document.createElement('div');
@@ -226,7 +250,18 @@
             playAllButton.onclick = () => {
                 if (!isPlaying) {
                     if (!scriptsLoaded) return;
-                    audioElements.forEach(audio => audio.play());
+                    statusMessageElement.textContent = '';
+                    const resumeSeconds = pausedTime / 1000;
+                    audioElements.forEach((audio, index) => {
+                        if (Number.isFinite(resumeSeconds) && resumeSeconds > 0) {
+                            try {
+                                audio.currentTime = resumeSeconds;
+                            } catch (error) {
+                                console.warn(`Failed to seek ${trackNames[index]}:`, error);
+                            }
+                        }
+                        playAudioWithRetry(audio, index, 0);
+                    });
                     playAllButton.textContent = 'Pause';
                     startTime = Date.now() - pausedTime;
                     isPlaying = true;
@@ -240,8 +275,43 @@
                 }
             };
 
+            function playAudioWithRetry(audio, index, attempt) {
+                const playPromise = audio.play();
+                if (!playPromise || typeof playPromise.catch !== 'function') return;
+
+                playPromise.catch((error) => {
+                    if (attempt < 2) {
+                        setTimeout(() => playAudioWithRetry(audio, index, attempt + 1), 180);
+                        return;
+                    }
+
+                    console.error(`Audio play failed for ${trackNames[index]}:`, error);
+                    if (index === 1) {
+                        statusMessageElement.textContent = '모바일에서 강연자 2 재생이 차단되었습니다. 무음모드 해제 후 다시 눌러주세요.';
+                    }
+                });
+            }
+
+            function fitScriptLineText(lineElement, isNarrowScreen) {
+                if (!lineElement || !lineElement.textContent.trim()) return;
+
+                const baseSize = isNarrowScreen ? 16 : 18;
+                const minSize = isNarrowScreen ? 11 : 13;
+                let fontSize = baseSize;
+                lineElement.style.fontSize = `${fontSize}px`;
+
+                while (fontSize > minSize && lineElement.scrollHeight > lineElement.clientHeight) {
+                    fontSize -= 1;
+                    lineElement.style.fontSize = `${fontSize}px`;
+                }
+            }
+
             function updateScripts() {
-                const elapsedTime = (Date.now() - startTime) / 1000;
+                const shouldRenderWhenStopped = pausedTime > 0;
+                if (!isPlaying && !shouldRenderWhenStopped) return;
+
+                const elapsedMs = isPlaying ? (Date.now() - startTime) : pausedTime;
+                const elapsedTime = elapsedMs / 1000;
                 const currentScriptLine = Math.floor(elapsedTime / 3);
                 const isNarrowScreen = window.innerWidth <= 700;
 
@@ -257,6 +327,7 @@
                             newLine.className = `script-line ${i === -1 ? 'past' : i === 0 ? 'current' : 'future'}`;
                             newLine.textContent = lineIndex >= 0 && lineIndex < scripts.length ? (scripts[lineIndex][index] || '') : '';
                             scriptContainer.appendChild(newLine);
+                            fitScriptLineText(newLine, isNarrowScreen);
                         }
 
                         currentLine[index] = currentScriptLine;
@@ -278,7 +349,12 @@
                 }
             }
 
-            window.addEventListener('resize', updateScripts);
+            window.addEventListener('resize', () => {
+                currentLine = Array(audioElements.length).fill(-1);
+                const isNarrowScreen = window.innerWidth <= 700;
+                document.querySelectorAll('.script-line').forEach((line) => fitScriptLineText(line, isNarrowScreen));
+                updateScripts();
+            });
         </script>
     </body>
     </html>
